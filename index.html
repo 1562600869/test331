@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>交互式粒子烟花系统</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            overflow: hidden;
+            background: #000;
+        }
+
+        .canvas-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+
+        #starCanvas {
+            z-index: 1;
+        }
+
+        #fireworksCanvas {
+            z-index: 2;
+            cursor: crosshair;
+        }
+
+        .controls {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            font-family: Arial, sans-serif;
+            font-size: 14px;
+            z-index: 100;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 15px;
+            border-radius: 10px;
+        }
+
+        .controls h3 {
+            margin-bottom: 10px;
+            color: #ffd700;
+        }
+
+        .controls p {
+            margin: 5px 0;
+            opacity: 0.8;
+        }
+    </style>
+</head>
+<body>
+    <div class="controls">
+        <h3>🎆 粒子烟花系统</h3>
+        <p>点击画布发射烟花</p>
+        <p>按住鼠标连续发射</p>
+        <p>多种爆炸类型：球形、环形、心形、文字</p>
+    </div>
+    <div class="canvas-container">
+        <canvas id="starCanvas"></canvas>
+        <canvas id="fireworksCanvas"></canvas>
+    </div>
+
+    <script>
+        const starCanvas = document.getElementById('starCanvas');
+        const starCtx = starCanvas.getContext('2d');
+        const fireworksCanvas = document.getElementById('fireworksCanvas');
+        const ctx = fireworksCanvas.getContext('2d');
+
+        function resizeCanvas() {
+            starCanvas.width = window.innerWidth;
+            starCanvas.height = window.innerHeight;
+            fireworksCanvas.width = window.innerWidth;
+            fireworksCanvas.height = window.innerHeight;
+            drawStars();
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        const GRAVITY = 0.15;
+        const AIR_RESISTANCE = 0.99;
+        const REPULSION_FORCE = 0.5;
+        const REPULSION_DISTANCE = 30;
+        const TRAIL_ALPHA = 0.15;
+        const GRID_SIZE = 50;
+
+        class SpatialGrid {
+            constructor() {
+                this.grid = new Map();
+            }
+
+            clear() {
+                this.grid.clear();
+            }
+
+            getKey(x, y) {
+                const gridX = Math.floor(x / GRID_SIZE);
+                const gridY = Math.floor(y / GRID_SIZE);
+                return `${gridX},${gridY}`;
+            }
+
+            addParticle(particle) {
+                const key = this.getKey(particle.x, particle.y);
+                if (!this.grid.has(key)) {
+                    this.grid.set(key, []);
+                }
+                this.grid.get(key).push(particle);
+            }
+
+            getNearbyParticles(particle) {
+                const nearby = [];
+                const baseX = Math.floor(particle.x / GRID_SIZE);
+                const baseY = Math.floor(particle.y / GRID_SIZE);
+
+                for (let dx = -1; dx <= 1; dx++) {
+                    for (let dy = -1; dy <= 1; dy++) {
+                        const key = `${baseX + dx},${baseY + dy}`;
+                        if (this.grid.has(key)) {
+                            nearby.push(...this.grid.get(key));
+                        }
+                    }
+                }
+                return nearby;
+            }
+        }
+
+        class ParticlePool {
+            constructor(size) {
+                this.pool = [];
+                this.size = size;
+                this.init();
+            }
+
+            init() {
+                for (let i = 0; i < this.size; i++) {
+                    this.pool.push(new Particle());
+                }
+            }
+
+            acquire() {
+                if (this.pool.length > 0) {
+                    return this.pool.pop();
+                }
+                return new Particle();
+            }
+
+            release(particle) {
+                particle.reset();
+                this.pool.push(particle);
+            }
+        }
+
+        class Particle {
+            constructor() {
+                this.reset();
+            }
+
+            reset() {
+                this.x = 0;
+                this.y = 0;
+                this.vx = 0;
+                this.vy = 0;
+                this.life = 0;
+                this.maxLife = 0;
+                this.color = { r: 255, g: 255, b: 255 };
+                this.size = 2;
+                this.active = false;
+            }
+
+            init(x, y, vx, vy, color, life, size = 2) {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = vy;
+                this.color = color;
+                this.life = life;
+                this.maxLife = life;
+                this.size = size;
+                this.active = true;
+            }
+
+            update() {
+                if (!this.active) return;
+
+                this.vy += GRAVITY;
+                this.vx *= AIR_RESISTANCE;
+                this.vy *= AIR_RESISTANCE;
+
+                this.x += this.vx;
+                this.y += this.vy;
+
+                this.life--;
+
+                if (this.life <= 0) {
+                    this.active = false;
+                }
+            }
+
+            applyRepulsion(other) {
+                const dx = other.x - this.x;
+                const dy = other.y - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                if (dist < REPULSION_DISTANCE && dist > 0) {
+                    const force = (REPULSION_DISTANCE - dist) / REPULSION_DISTANCE * REPULSION_FORCE;
+                    const angle = Math.atan2(dy, dx);
+                    this.vx -= Math.cos(angle) * force;
+                    this.vy -= Math.sin(angle) * force;
+                }
+            }
+
+            draw() {
+                if (!this.active) return;
+
+                const alpha = this.life / this.maxLife;
+                const lifeRatio = this.life / this.maxLife;
+                
+                const r = Math.floor(this.color.r * lifeRatio + 255 * (1 - lifeRatio) * 0.3);
+                const g = Math.floor(this.color.g * lifeRatio);
+                const b = Math.floor(this.color.b * lifeRatio);
+
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size * alpha, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+                ctx.fill();
+
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size * alpha * 2, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.3})`;
+                ctx.fill();
+            }
+        }
+
+        class TextPathSampler {
+            constructor(char, font = 'bold 80px Arial', size = 100) {
+                this.char = char;
+                this.font = font;
+                this.size = size;
+                this.points = [];
+            }
+
+            getPathPoints(numPoints = 80) {
+                const tempCanvas = document.createElement('canvas');
+                const tempCtx = tempCanvas.getContext('2d');
+                tempCanvas.width = this.size;
+                tempCanvas.height = this.size;
+
+                tempCtx.strokeStyle = 'white';
+                tempCtx.lineWidth = 3;
+                tempCtx.font = this.font;
+                tempCtx.textAlign = 'center';
+                tempCtx.textBaseline = 'middle';
+
+                tempCtx.beginPath();
+                if (tempCtx.strokeText) {
+                    tempCtx.strokeText(this.char, this.size / 2, this.size / 2);
+                }
+
+                const outlinePoints = this.generateOutlinePoints(this.char, numPoints);
+                return outlinePoints;
+            }
+
+            generateOutlinePoints(char, numPoints) {
+                const points = [];
+                
+                switch (char.toUpperCase()) {
+                    case 'A':
+                        return this.samplePolygon([
+                            {x: 50, y: 10}, {x: 80, y: 90}, {x: 60, y: 90},
+                            {x: 50, y: 60}, {x: 40, y: 90}, {x: 20, y: 90}
+                        ], numPoints);
+                    case 'B':
+                        return this.samplePolygon([
+                            {x: 25, y: 10}, {x: 65, y: 10}, {x: 75, y: 30},
+                            {x: 65, y: 50}, {x: 75, y: 70}, {x: 65, y: 90},
+                            {x: 25, y: 90}
+                        ], numPoints);
+                    case 'C':
+                        return this.sampleArc(50, 50, 40, 0.3 * Math.PI, 1.7 * Math.PI, numPoints);
+                    case 'D':
+                        return this.samplePolygon([
+                            {x: 25, y: 10}, {x: 55, y: 10}, {x: 75, y: 50},
+                            {x: 55, y: 90}, {x: 25, y: 90}
+                        ], numPoints);
+                    case 'E':
+                        return this.samplePolygon([
+                            {x: 25, y: 10}, {x: 75, y: 10}, {x: 75, y: 25},
+                            {x: 45, y: 25}, {x: 45, y: 40}, {x: 75, y: 40},
+                            {x: 75, y: 55}, {x: 45, y: 55}, {x: 45, y: 75},
+                            {x: 75, y: 75}, {x: 75, y: 90}, {x: 25, y: 90}
+                        ], numPoints);
+                    case 'F':
+                        return this.samplePolygon([
+                            {x: 25, y: 10}, {x: 75, y: 10}, {x: 75, y: 25},
+                            {x: 45, y: 25}, {x: 45, y: 50}, {x: 65, y: 50},
+                            {x: 65, y: 65}, {x: 45, y: 65}, {x: 45, y: 90},
+                            {x: 25, y: 90}
+                        ], numPoints);
+                    case 'G':
+                        const gPoints = this.sampleArc(50, 50, 40, 0.3 * Math.PI, 1.8 * Math.PI, numPoints * 0.7);
+                        gPoints.push({x: 70, y: 50}, {x: 55, y: 50}, {x: 55, y: 65}, {x: 70, y: 65});
+                        return gPoints;
+                    case 'H':
+                        return this.samplePolygon([
+                            {x: 25, y: 10}, {x: 25, y: 90}, {x: 40, y: 90},
+                            {x: 40, y: 55}, {x: 60, y: 55}, {x: 60, y: 90},
+                            {x: 75, y: 90}, {x: 75, y: 10}, {x: 60, y: 10},
+                            {x: 60, y: 40}, {x: 40, y: 40}, {x: 40, y: 10}
+                        ], numPoints);
+                    case 'I':
+                        return this.sampleLine(50, 10, 50, 90, numPoints);
+                    case 'J':
+                        const jLine = this.sampleLine(50, 10, 50, 75, numPoints * 0.7);
+                        const jArc = this.sampleArc(40, 75, 15, 0, Math.PI, numPoints * 0.3);
+                        return [...jLine, ...jArc];
+                    case 'K':
+                        return this.samplePolygon([
+                            {x: 25, y: 10}, {x: 25, y: 90}, {x: 40, y: 90},
+                            {x: 40, y: 55}, {x: 75, y: 90}, {x: 75, y: 70},
+                            {x: 55, y: 50}, {x: 75, y: 30}, {x: 75, y: 10},
+                            {x: 40, y: 45}, {x: 40, y: 10}
+                        ], numPoints);
+                    case 'L':
+                        return this.samplePolygon([
+                            {x: 25, y: 10}, {x: 25, y: 90}, {x: 75, y: 90},
+                            {x: 75, y: 75}, {x: 40, y: 75}, {x: 40, y: 10}
+                        ], numPoints);
+                    case 'M':
+                        return this.samplePolygon([
+                            {x: 20, y: 90}, {x: 20, y: 10}, {x: 35, y: 10},
+                            {x: 50, y: 40}, {x: 65, y: 10}, {x: 80, y: 10},
+                            {x: 80, y: 90}, {x: 80, y: 90}, {x: 65, y: 90},
+                            {x: 65, y: 45}, {x: 50, y: 70}, {x: 35, y: 45},
+                            {x: 35, y: 90}
+                        ], numPoints);
+                    case 'N':
+                        return this.samplePolygon([
+                            {x: 25, y: 90}, {x: 25, y: 10}, {x: 40, y: 10},
+                            {x: 60, y: 55}, {x: 60, y: 10}, {x: 75, y: 10},
+                            {x: 75, y: 90}, {x: 60, y: 90}, {x: 40, y: 45},
+                            {x: 40, y: 90}
+                        ], numPoints);
+                    case 'O':
+                        return this.sampleEllipse(50, 50, 35, 40, numPoints);
+                    case 'P':
+                        return this.samplePolygon([
+                            {x: 25, y: 90}, {x: 25, y: 10}, {x: 60, y: 10},
+                            {x: 75, y: 30}, {x: 75, y: 50}, {x: 60, y: 65},
+                            {x: 40, y: 65}, {x: 40, y: 90}
+                        ], numPoints);
+                    case 'Q':
+                        const oPoints = this.sampleEllipse(50, 45, 35, 38, numPoints * 0.8);
+                        oPoints.push(...this.sampleLine(70, 65, 85, 85, numPoints * 0.2));
+                        return oPoints;
+                    case 'R':
+                        const rPoints = this.samplePolygon([
+                            {x: 25, y: 90}, {x: 25, y: 10}, {x: 60, y: 10},
+                            {x: 75, y: 30}, {x: 75, y: 50}, {x: 60, y: 60},
+                            {x: 45, y: 60}
+                        ], numPoints * 0.6);
+                        rPoints.push(...this.sampleLine(45, 60, 80, 90, numPoints * 0.2));
+                        rPoints.push(...this.sampleLine(80, 90, 40, 90, numPoints * 0.2));
+                        return rPoints;
+                    case 'S':
+                        return this.sampleSShape(numPoints);
+                    case 'T':
+                        return this.samplePolygon([
+                            {x: 20, y: 10}, {x: 80, y: 10}, {x: 80, y: 25},
+                            {x: 55, y: 25}, {x: 55, y: 90}, {x: 45, y: 90},
+                            {x: 45, y: 25}, {x: 20, y: 25}
+                        ], numPoints);
+                    case 'U':
+                        return this.sampleUShape(numPoints);
+                    case 'V':
+                        return this.samplePolygon([
+                            {x: 20, y: 10}, {x: 50, y: 90}, {x: 80, y: 10},
+                            {x: 65, y: 10}, {x: 50, y: 60}, {x: 35, y: 10}
+                        ], numPoints);
+                    case 'W':
+                        return this.samplePolygon([
+                            {x: 15, y: 10}, {x: 25, y: 90}, {x: 35, y: 90},
+                            {x: 50, y: 45}, {x: 65, y: 90}, {x: 75, y: 90},
+                            {x: 85, y: 10}, {x: 70, y: 10}, {x: 65, y: 60},
+                            {x: 50, y: 25}, {x: 35, y: 60}, {x: 30, y: 10}
+                        ], numPoints);
+                    case 'X':
+                        const xDiag1 = this.sampleLine(20, 10, 80, 90, numPoints / 2);
+                        const xDiag2 = this.sampleLine(80, 10, 20, 90, numPoints / 2);
+                        return [...xDiag1, ...xDiag2];
+                    case 'Y':
+                        const yLeft = this.sampleLine(20, 10, 50, 50, numPoints / 3);
+                        const yRight = this.sampleLine(80, 10, 50, 50, numPoints / 3);
+                        const yStem = this.sampleLine(50, 50, 50, 90, numPoints / 3);
+                        return [...yLeft, ...yRight, ...yStem];
+                    case 'Z':
+                        return this.samplePolygon([
+                            {x: 20, y: 10}, {x: 80, y: 10}, {x: 80, y: 25},
+                            {x: 35, y: 75}, {x: 80, y: 75}, {x: 80, y: 90},
+                            {x: 20, y: 90}, {x: 20, y: 75}, {x: 65, y: 25},
+                            {x: 20, y: 25}
+                        ], numPoints);
+                    default:
+                        return this.sampleEllipse(50, 50, 30, 40, numPoints);
+                }
+            }
+
+            sampleLine(x1, y1, x2, y2, numPoints) {
+                const points = [];
+                for (let i = 0; i <= numPoints; i++) {
+                    const t = i / numPoints;
+                    points.push({
+                        x: x1 + (x2 - x1) * t,
+                        y: y1 + (y2 - y1) * t
+                    });
+                }
+                return points;
+            }
+
+            samplePolygon(vertices, numPoints) {
+                let totalLength = 0;
+                const segments = [];
+                
+                for (let i = 0; i < vertices.length; i++) {
+                    const p1 = vertices[i];
+                    const p2 = vertices[(i + 1) % vertices.length];
+                    const len = Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
+                    segments.push({ p1, p2, length: len });
+                    totalLength += len;
+                }
+
+                const points = [];
+                let currentSegment = 0;
+                let currentDistance = 0;
+                const step = totalLength / numPoints;
+
+                for (let i = 0; i < numPoints; i++) {
+                    let targetDist = i * step;
+                    
+                    while (currentSegment < segments.length && 
+                           currentDistance + segments[currentSegment].length < targetDist) {
+                        currentDistance += segments[currentSegment].length;
+                        currentSegment++;
+                    }
+
+                    if (currentSegment >= segments.length) break;
+
+                    const seg = segments[currentSegment];
+                    const t = (targetDist - currentDistance) / seg.length;
+                    points.push({
+                        x: seg.p1.x + (seg.p2.x - seg.p1.x) * t,
+                        y: seg.p1.y + (seg.p2.y - seg.p1.y) * t
+                    });
+                }
+
+                return points;
+            }
+
+            sampleArc(cx, cy, r, startAngle, endAngle, numPoints) {
+                const points = [];
+                const step = (endAngle - startAngle) / numPoints;
+                for (let i = 0; i <= numPoints; i++) {
+                    const angle = startAngle + i * step;
+                    points.push({
+                        x: cx + r * Math.cos(angle),
+                        y: cy + r * Math.sin(angle)
+                    });
+                }
+                return points;
+            }
+
+            sampleEllipse(cx, cy, rx, ry, numPoints) {
+                const points = [];
+                for (let i = 0; i <= numPoints; i++) {
+                    const angle = (Math.PI * 2 * i) / numPoints;
+                    points.push({
+                        x: cx + rx * Math.cos(angle),
+                        y: cy + ry * Math.sin(angle)
+                    });
+                }
+                return points;
+            }
+
+            sampleSShape(numPoints) {
+                const points = [];
+                for (let i = 0; i <= numPoints / 2; i++) {
+                    const angle = Math.PI * 0.2 + (Math.PI * 1.6 * i) / (numPoints / 2);
+                    points.push({
+                        x: 50 + 25 * Math.cos(angle),
+                        y: 25 + 15 * Math.sin(angle)
+                    });
+                }
+                for (let i = 0; i <= numPoints / 2; i++) {
+                    const angle = -Math.PI * 0.8 + (Math.PI * 1.6 * i) / (numPoints / 2);
+                    points.push({
+                        x: 50 + 25 * Math.cos(angle),
+                        y: 75 + 15 * Math.sin(angle)
+                    });
+                }
+                return points;
+            }
+
+            sampleUShape(numPoints) {
+                const points = [];
+                for (let i = 0; i <= numPoints * 0.3; i++) {
+                    points.push({ x: 25, y: 10 + (80 * i) / (numPoints * 0.3) });
+                }
+                for (let i = 0; i <= numPoints * 0.4; i++) {
+                    const angle = Math.PI + (Math.PI * i) / (numPoints * 0.4);
+                    points.push({
+                        x: 50 + 25 * Math.cos(angle),
+                        y: 70 + 20 * Math.sin(angle)
+                    });
+                }
+                for (let i = 0; i <= numPoints * 0.3; i++) {
+                    points.push({ x: 75, y: 70 - (60 * i) / (numPoints * 0.3) });
+                }
+                return points;
+            }
+        }
+
+        class Firework {
+            constructor(x, y, targetX, targetY, type = 'sphere', textChar = '') {
+                this.x = x;
+                this.y = y;
+                this.targetX = targetX;
+                this.targetY = targetY;
+                this.type = type;
+                this.textChar = textChar;
+                this.exploded = false;
+                this.particles = [];
+                this.speed = 8;
+
+                const dx = targetX - x;
+                const dy = targetY - y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                this.vx = (dx / dist) * this.speed;
+                this.vy = (dy / dist) * this.speed;
+
+                this.color = {
+                    r: Math.floor(Math.random() * 155) + 100,
+                    g: Math.floor(Math.random() * 155) + 100,
+                    b: Math.floor(Math.random() * 155) + 100
+                };
+
+                this.trail = [];
+            }
+
+            update(particlePool) {
+                if (!this.exploded) {
+                    this.trail.push({ x: this.x, y: this.y });
+                    if (this.trail.length > 10) this.trail.shift();
+
+                    this.x += this.vx;
+                    this.y += this.vy;
+                    this.vy += GRAVITY * 0.5;
+
+                    const dx = this.targetX - this.x;
+                    const dy = this.targetY - this.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+
+                    if (dist < 20 || this.vy > 0) {
+                        this.explode(particlePool);
+                    }
+                }
+
+                for (let i = this.particles.length - 1; i >= 0; i--) {
+                    this.particles[i].update();
+                    if (!this.particles[i].active) {
+                        particlePool.release(this.particles[i]);
+                        this.particles.splice(i, 1);
+                    }
+                }
+            }
+
+            applyRepulsionWithGrid(spatialGrid) {
+                for (const particle of this.particles) {
+                    if (!particle.active) continue;
+                    
+                    const nearby = spatialGrid.getNearbyParticles(particle);
+                    for (const other of nearby) {
+                        if (particle !== other && other.active) {
+                            particle.applyRepulsion(other);
+                        }
+                    }
+                }
+            }
+
+            explode(particlePool) {
+                this.exploded = true;
+                const particleCount = 100;
+
+                switch (this.type) {
+                    case 'sphere':
+                        this.createSphereExplosion(particlePool, particleCount);
+                        break;
+                    case 'ring':
+                        this.createRingExplosion(particlePool, particleCount);
+                        break;
+                    case 'heart':
+                        this.createHeartExplosion(particlePool, particleCount);
+                        break;
+                    case 'text':
+                        this.createTextExplosion(particlePool);
+                        break;
+                    default:
+                        this.createSphereExplosion(particlePool, particleCount);
+                }
+            }
+
+            createSphereExplosion(particlePool, count) {
+                for (let i = 0; i < count; i++) {
+                    const angle = (Math.PI * 2 * i) / count;
+                    const speed = Math.random() * 4 + 2;
+                    const particle = particlePool.acquire();
+                    particle.init(
+                        this.x,
+                        this.y,
+                        Math.cos(angle) * speed,
+                        Math.sin(angle) * speed,
+                        this.color,
+                        Math.random() * 60 + 60,
+                        Math.random() * 2 + 1
+                    );
+                    this.particles.push(particle);
+                }
+            }
+
+            createRingExplosion(particlePool, count) {
+                for (let i = 0; i < count; i++) {
+                    const angle = (Math.PI * 2 * i) / count;
+                    const speed = 4 + Math.random() * 2;
+                    const particle = particlePool.acquire();
+                    particle.init(
+                        this.x,
+                        this.y,
+                        Math.cos(angle) * speed,
+                        Math.sin(angle) * speed,
+                        this.color,
+                        Math.random() * 80 + 60,
+                        Math.random() * 2 + 1
+                    );
+                    this.particles.push(particle);
+                }
+            }
+
+            createHeartExplosion(particlePool, count) {
+                for (let i = 0; i < count; i++) {
+                    const t = (Math.PI * 2 * i) / count;
+                    const x = 16 * Math.pow(Math.sin(t), 3);
+                    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+                    const speed = 0.3;
+                    const particle = particlePool.acquire();
+                    particle.init(
+                        this.x,
+                        this.y,
+                        x * speed,
+                        y * speed,
+                        { r: 255, g: Math.floor(Math.random() * 100), b: Math.floor(Math.random() * 100) },
+                        Math.random() * 80 + 80,
+                        Math.random() * 2 + 1
+                    );
+                    this.particles.push(particle);
+                }
+            }
+
+            createTextExplosion(particlePool) {
+                const char = this.textChar || String.fromCharCode(65 + Math.floor(Math.random() * 26));
+                const sampler = new TextPathSampler(char);
+                const points = sampler.getPathPoints(60);
+
+                for (const point of points) {
+                    const particle = particlePool.acquire();
+                    particle.init(
+                        this.x,
+                        this.y,
+                        (point.x - 50) * 0.15,
+                        (point.y - 50) * 0.15,
+                        this.color,
+                        Math.random() * 100 + 80,
+                        1.5
+                    );
+                    this.particles.push(particle);
+                }
+
+                for (let i = 0; i < 20; i++) {
+                    const point = points[Math.floor(Math.random() * points.length)];
+                    const particle = particlePool.acquire();
+                    particle.init(
+                        this.x,
+                        this.y,
+                        (point.x - 50) * 0.2 + (Math.random() - 0.5) * 2,
+                        (point.y - 50) * 0.2 + (Math.random() - 0.5) * 2,
+                        { r: 255, g: 255, b: 255 },
+                        Math.random() * 60 + 40,
+                        1
+                    );
+                    this.particles.push(particle);
+                }
+            }
+
+            draw() {
+                if (!this.exploded) {
+                    for (let i = 0; i < this.trail.length; i++) {
+                        const alpha = i / this.trail.length;
+                        ctx.beginPath();
+                        ctx.arc(this.trail[i].x, this.trail[i].y, 2 * alpha, 0, Math.PI * 2);
+                        ctx.fillStyle = `rgba(${this.color.r}, ${this.color.g}, ${this.color.b}, ${alpha})`;
+                        ctx.fill();
+                    }
+
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, 3, 0, Math.PI * 2);
+                    ctx.fillStyle = `rgb(${this.color.r}, ${this.color.g}, ${this.color.b})`;
+                    ctx.fill();
+                }
+
+                for (const particle of this.particles) {
+                    particle.draw();
+                }
+            }
+
+            isDead() {
+                return this.exploded && this.particles.length === 0;
+            }
+        }
+
+        class Star {
+            constructor() {
+                this.reset();
+            }
+
+            reset() {
+                this.x = Math.random() * starCanvas.width;
+                this.y = Math.random() * starCanvas.height;
+                this.size = Math.random() * 2 + 0.5;
+                this.alpha = Math.random() * 0.5 + 0.5;
+            }
+
+            draw() {
+                starCtx.beginPath();
+                starCtx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                starCtx.fillStyle = `rgba(255, 255, 255, ${this.alpha})`;
+                starCtx.fill();
+            }
+        }
+
+        function drawStars() {
+            starCtx.fillStyle = '#000';
+            starCtx.fillRect(0, 0, starCanvas.width, starCanvas.height);
+            
+            const stars = [];
+            for (let i = 0; i < 200; i++) {
+                const star = new Star();
+                star.draw();
+                stars.push(star);
+            }
+        }
+
+        const particlePool = new ParticlePool(500);
+        const spatialGrid = new SpatialGrid();
+        let fireworks = [];
+
+        let mouseDown = false;
+        let lastSpawnTimer = null;
+
+        function launchFirework(x, y) {
+            const startX = Math.random() * fireworksCanvas.width;
+            const startY = fireworksCanvas.height;
+            const types = ['sphere', 'ring', 'heart', 'text'];
+            const type = types[Math.floor(Math.random() * types.length)];
+            fireworks.push(new Firework(startX, startY, x, y, type));
+        }
+
+        fireworksCanvas.addEventListener('mousedown', (e) => {
+            mouseDown = true;
+            launchFirework(e.clientX, e.clientY);
+            
+            lastSpawnTimer = setInterval(() => {
+                if (mouseDown) {
+                    const x = Math.random() * fireworksCanvas.width;
+                    const y = Math.random() * fireworksCanvas.height * 0.6;
+                    launchFirework(x, y);
+                }
+            }, 200);
+        });
+
+        fireworksCanvas.addEventListener('mousemove', (e) => {
+            if (mouseDown) {
+                launchFirework(e.clientX, e.clientY);
+            }
+        });
+
+        fireworksCanvas.addEventListener('mouseup', () => {
+            mouseDown = false;
+            if (lastSpawnTimer) {
+                clearInterval(lastSpawnTimer);
+                lastSpawnTimer = null;
+            }
+        });
+
+        fireworksCanvas.addEventListener('mouseleave', () => {
+            mouseDown = false;
+            if (lastSpawnTimer) {
+                clearInterval(lastSpawnTimer);
+                lastSpawnTimer = null;
+            }
+        });
+
+        fireworksCanvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            const touch = e.touches[0];
+            mouseDown = true;
+            launchFirework(touch.clientX, touch.clientY);
+        });
+
+        fireworksCanvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const touch = e.touches[0];
+            launchFirework(touch.clientX, touch.clientY);
+        });
+
+        fireworksCanvas.addEventListener('touchend', () => {
+            mouseDown = false;
+        });
+
+        function animate() {
+            ctx.fillStyle = `rgba(0, 0, 0, ${TRAIL_ALPHA})`;
+            ctx.fillRect(0, 0, fireworksCanvas.width, fireworksCanvas.height);
+
+            spatialGrid.clear();
+            for (const firework of fireworks) {
+                for (const particle of firework.particles) {
+                    if (particle.active) {
+                        spatialGrid.addParticle(particle);
+                    }
+                }
+            }
+
+            for (let i = fireworks.length - 1; i >= 0; i--) {
+                fireworks[i].applyRepulsionWithGrid(spatialGrid);
+                fireworks[i].update(particlePool);
+                fireworks[i].draw();
+                if (fireworks[i].isDead()) {
+                    fireworks.splice(i, 1);
+                }
+            }
+
+            if (Math.random() < 0.03) {
+                const x = Math.random() * fireworksCanvas.width;
+                const y = Math.random() * fireworksCanvas.height * 0.5;
+                launchFirework(x, y);
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
